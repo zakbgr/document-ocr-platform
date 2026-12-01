@@ -1,6 +1,6 @@
 import uuid
-import pytest
 
+import pytest
 
 PDF = ("invoice.pdf", b"%PDF-1.4 test content", "application/pdf")
 
@@ -16,7 +16,7 @@ def test_upload_valid_pdf(client):
     r = client.post("/documents", files={"file": PDF})
     assert r.status_code == 201
     body = r.json()
-    assert body["status"] == "UPLOADED"
+    assert body["status"] == "QUEUED"
     assert body["filename"] == "invoice.pdf"
 
 
@@ -55,28 +55,48 @@ def test_get_unknown_document(client):
     assert r.status_code == 404
 
 
+# ---- Day 2: storage ----
 
-     # ---- Day 2: storage ----
+
 def test_upload_stores_file_in_storage(client, storage):
-        body = client.post("/documents", files={"file": PDF}).json()
-        assert f"{body['id']}/original.pdf" in storage.objects
+    body = client.post("/documents", files={"file": PDF}).json()
+    assert f"{body['id']}/original.pdf" in storage.objects
 
 
 def test_upload_returns_503_when_storage_is_down(client, storage):
-        storage.fail = True
-        r = client.post("/documents", files={"file": PDF})
-        assert r.status_code == 503
-        assert client.get("/documents").json() == []
+    storage.fail = True
+    r = client.post("/documents", files={"file": PDF})
+    assert r.status_code == 503
+    assert client.get("/documents").json() == []
 
 
 def test_db_failure_removes_stored_file(client, storage, monkeypatch):
-        from app.routes import documents
+    from app.routes import documents
 
-        def boom(*args, **kwargs):
-            raise RuntimeError("db down")
+    def boom(*args, **kwargs):
+        raise RuntimeError("db down")
 
-        monkeypatch.setattr(documents.repo, "create", boom)
-        with pytest.raises(RuntimeError):
-            client.post("/documents", files={"file": PDF})
-        assert storage.objects == {}
-  
+    monkeypatch.setattr(documents.repo, "create", boom)
+    with pytest.raises(RuntimeError):
+        client.post("/documents", files={"file": PDF})
+    assert storage.objects == {}
+
+
+# ---- Day 3: queue ----
+
+
+def test_upload_enqueues_the_document_id(client, queue):
+    body = client.post("/documents", files={"file": PDF}).json()
+    assert body["status"] == "QUEUED"
+    assert queue.jobs == [body["id"]]
+
+
+def test_upload_returns_503_when_queue_is_down(client, queue, storage):
+    queue.fail = True
+    r = client.post("/documents", files={"file": PDF})
+    assert r.status_code == 503
+    listing = client.get("/documents").json()
+    assert len(listing) == 1
+    assert listing[0]["status"] == "UPLOADED"   # never QUEUED without a job
+    assert queue.jobs == []
+    assert len(storage.objects) == 1            # the file is kept

@@ -7,3 +7,5 @@ pydantic-settings
 pytest
 httpx
 minio
+redis
+rq
