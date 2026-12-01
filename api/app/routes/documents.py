@@ -2,6 +2,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy.orm import Session
+from app.services.storage_service import StorageError, StorageService, get_storage
 
 from app.config import settings
 from app.db import get_db
@@ -17,16 +18,32 @@ router = APIRouter(prefix="/documents", tags=["documents"])
 
 
 @router.post("", response_model=DocumentOut, status_code=201)
-async def upload_document(file: UploadFile = File(...), db: Session = Depends(get_db)):
-    max_bytes = settings.max_upload_mb * 1024 * 1024
-    content = await file.read(max_bytes + 1)
-    try:
-        filename = validate_pdf(file.filename, content, max_bytes)
-    except UploadValidationError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+async def upload_document(
+file: UploadFile = File(...),
+        db: Session = Depends(get_db),
+        storage: StorageService = Depends(get_storage),
+    ):
+        max_bytes = settings.max_upload_mb * 1024 * 1024
+        content = await file.read(max_bytes + 1)
+        try:
+            filename = validate_pdf(file.filename, content, max_bytes)
+        except UploadValidationError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
-    doc_id = uuid.uuid4()
-    return repo.create(db, doc_id, filename, build_object_key(doc_id))
+        doc_id = uuid.uuid4()
+        key = build_object_key(doc_id)
+
+        try:
+            storage.upload_pdf(key, content)
+        except StorageError:
+            raise HTTPException(status_code=503, detail="Storage service unavailable")
+
+        try:
+            return repo.create(db, doc_id, filename, key)
+        except Exception:
+            db.rollback()
+            storage.delete(key)  # do not leave an orphan file behind
+            raise
 
 
 @router.get("", response_model=list[DocumentOut])
