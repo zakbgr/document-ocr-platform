@@ -7,3 +7,4 @@ minio
 pdf2image
 pytesseract
 pillow
+fakeredis
