@@ -16,15 +16,16 @@ class DocumentStatus(str, enum.Enum):
     FAILED = "FAILED"
 
 
-# Allowed status transitions (COMPLETED and FAILED are terminal)
+# Allowed status transitions (COMPLETED and FAILED are final).
+# Two steps go backwards on purpose: QUEUED -> UPLOADED when Redis is down at upload time,
+# and PROCESSING -> QUEUED when a temporary error is retried or a dead worker is recovered.
 ALLOWED_TRANSITIONS = {
     DocumentStatus.UPLOADED: {DocumentStatus.QUEUED, DocumentStatus.FAILED},
-    DocumentStatus.QUEUED: {DocumentStatus.PROCESSING, DocumentStatus.FAILED},
-    DocumentStatus.PROCESSING: {DocumentStatus.COMPLETED, DocumentStatus.FAILED},
+    DocumentStatus.QUEUED: {DocumentStatus.PROCESSING, DocumentStatus.UPLOADED, DocumentStatus.FAILED},
+    DocumentStatus.PROCESSING: {DocumentStatus.COMPLETED, DocumentStatus.FAILED, DocumentStatus.QUEUED},
     DocumentStatus.COMPLETED: set(),
     DocumentStatus.FAILED: set(),
 }
-
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)

@@ -4,7 +4,10 @@ from fastapi import FastAPI
 
 from app.config import settings
 from app.db import Base, engine
-from app.routes import documents
+from app.logging_config import setup_logging
+from app.routes import documents, metrics
+
+setup_logging(settings.log_level)
 
 
 @asynccontextmanager
@@ -16,6 +19,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Document OCR API", version=settings.app_version, lifespan=lifespan)
 app.include_router(documents.router)
+app.include_router(metrics.router)
 
 
 @app.get("/health", tags=["health"])
