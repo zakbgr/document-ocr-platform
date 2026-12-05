@@ -20,6 +20,25 @@ pipeline {
                 '''
             }
         }
+
+        stage('Test') {
+            steps {
+                echo 'Installing dependencies and running tests...'
+
+                sh '''
+                    python3 --version
+
+                    python3 -m venv .jenkins-venv
+                    . .jenkins-venv/bin/activate
+
+                    python -m pip install --upgrade pip
+                    python -m pip install -r api/requirements.txt
+                    python -m pip install -r worker/requirements.txt
+
+                    python -m pytest -v
+                '''
+            }
+        }
     }
 
     post {
@@ -31,3 +50,4 @@ pipeline {
         }
     }
 }
+
