@@ -1,5 +1,4 @@
 import uuid
-
 import pytest
 
 PDF = ("invoice.pdf", b"%PDF-1.4 test content", "application/pdf")
@@ -55,7 +54,7 @@ def test_get_unknown_document(client):
     assert r.status_code == 404
 
 
-# ---- Day 2: storage ----
+# ---- Day 2: storage
 
 
 def test_upload_stores_file_in_storage(client, storage):
@@ -82,7 +81,7 @@ def test_db_failure_removes_stored_file(client, storage, monkeypatch):
     assert storage.objects == {}
 
 
-# ---- Day 3: queue ----
+# ---- Day 3: queue
 
 
 def test_upload_enqueues_the_document_id(client, queue):
@@ -97,6 +96,46 @@ def test_upload_returns_503_when_queue_is_down(client, queue, storage):
     assert r.status_code == 503
     listing = client.get("/documents").json()
     assert len(listing) == 1
-    assert listing[0]["status"] == "UPLOADED"   # never QUEUED without a job
+    assert listing[0]["status"] == "UPLOADED"  # never QUEUED without a job
     assert queue.jobs == []
-    assert len(storage.objects) == 1            # the file is kept
+    assert len(storage.objects) == 1  # the file is kept
+
+
+# ---- Day 4: text endpoint
+
+
+def test_text_of_unknown_document(client):
+    r = client.get(f"/documents/{uuid.uuid4()}/text")
+    assert r.status_code == 404
+
+
+def test_text_is_not_available_while_queued(client):
+    doc = client.post("/documents", files={"file": PDF}).json()
+    r = client.get(f"/documents/{doc['id']}/text")
+    assert r.status_code == 409
+    assert "QUEUED" in r.json()["detail"]
+
+
+def test_text_of_completed_document(client, update_document):
+    doc = client.post("/documents", files={"file": PDF}).json()
+    update_document(doc["id"], status="COMPLETED", extracted_text="Hello invoice")
+    r = client.get(f"/documents/{doc['id']}/text")
+    assert r.status_code == 200
+    assert r.json() == {"id": doc["id"], "filename": "invoice.pdf", "text": "Hello invoice"}
+
+
+def test_text_of_completed_document_without_text_is_empty(client, update_document):
+    doc = client.post("/documents", files={"file": PDF}).json()
+    update_document(doc["id"], status="COMPLETED", extracted_text=None)
+    r = client.get(f"/documents/{doc['id']}/text")
+    assert r.status_code == 200
+    assert r.json()["text"] == ""
+
+
+def test_text_of_failed_document_explains_why(client, update_document):
+    doc = client.post("/documents", files={"file": PDF}).json()
+    update_document(doc["id"], status="FAILED", error_message="The PDF cannot be read")
+    r = client.get(f"/documents/{doc['id']}/text")
+    assert r.status_code == 409
+    assert "FAILED" in r.json()["detail"]
+    assert "The PDF cannot be read" in r.json()["detail"]

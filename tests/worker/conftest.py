@@ -2,9 +2,10 @@ import os
 
 # Throwaway configuration so tests never touch real services
 os.environ["DATABASE_URL"] = "sqlite://"
+os.environ["MINIO_ACCESS_KEY"] = "test"
+os.environ["MINIO_SECRET_KEY"] = "test"
 
 import uuid
-
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -23,9 +24,37 @@ def session_factory(monkeypatch):
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, autoflush=False, autocommit=False)
     monkeypatch.setattr(tasks, "SessionLocal", Session)
-    monkeypatch.setattr(tasks.settings, "fake_ocr_seconds", 0)
     yield Session
     Base.metadata.drop_all(engine)
+
+
+@pytest.fixture()
+def fake_pipeline(monkeypatch):
+    """Replace MinIO and Tesseract: the job logic is tested alone."""
+
+    class Pipeline:
+        downloads = []
+        text = "recognized text"
+        download_error = None
+        ocr_error = None
+
+    pipeline = Pipeline()
+    pipeline.downloads = []
+
+    def download(key):
+        if pipeline.download_error:
+            raise pipeline.download_error
+        pipeline.downloads.append(key)
+        return b"%PDF-fake"
+
+    def to_text(pdf_bytes):
+        if pipeline.ocr_error:
+            raise pipeline.ocr_error
+        return pipeline.text
+
+    monkeypatch.setattr(tasks.storage, "download_pdf", download)
+    monkeypatch.setattr(tasks.ocr, "pdf_to_text", to_text)
+    return pipeline
 
 
 @pytest.fixture()
