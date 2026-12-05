@@ -39,6 +39,21 @@ pipeline {
                 '''
             }
         }
+
+        stage('Docker Build') {
+            steps {
+                echo 'Building API Docker image...'
+
+                sh '''
+                    docker build \
+                        -f docker/api/Dockerfile \
+                        --build-arg APP_VERSION=$(git rev-parse --short HEAD) \
+                        -t document-ocr-api:$(git rev-parse --short HEAD) \
+                        api/
+                '''
+            }
+        }
+
     }
 
     post {
