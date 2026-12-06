@@ -28,11 +28,18 @@ services:
     volumes:
       - miniodata:/bitnami/minio/data
 
+  
   redis:
     image: redis:7
+    command: redis-server --appendonly yes
     ports:
       - "6379:6379"
+    volumes:
+      - redisdata:/data
 
 volumes:
   pgdata:
   miniodata:
+  redisdata:
+
+
