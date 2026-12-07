@@ -231,9 +231,129 @@ _To complete: schema (`database/init.sql`), PostgreSQL and MinIO persistence (vo
 
 ## Docker and Docker Compose (Imad)
 
-_To complete: Dockerfiles, `docker-compose.yml`, networking by service name, how to start the full application with Docker Compose._
+### Responsibilities
 
----
+Containerize the two custom services (API and OCR worker), and write the Docker Compose file that runs the complete application locally: the two services and the three supporting services (PostgreSQL, MinIO, Redis), with persistent volumes and networking by service name.
+
+### What is implemented
+
+| Item | Description |
+|---|---|
+| `docker/api/Dockerfile` | Image of the Document API. Base `python:3.13-slim`, dependencies installed before the code (Docker layer cache), non-root user, `APP_VERSION` build argument shown by `/health`, `HEALTHCHECK` on `/health`, starts `uvicorn` on `0.0.0.0:8000`. Build context: `api/`. |
+| `docker/worker/Dockerfile` | Image of the OCR worker. Same base, plus Tesseract OCR and Poppler installed with `apt-get`, non-root user, starts `python run_worker.py`. No port and no healthcheck: the worker only reads the Redis queue. Build context: `worker/`. |
+| `docker/*/Dockerfile.dockerignore` | Keeps `__pycache__`, virtual environments and `.env` files out of the images. |
+| `docker-compose.yml` (repository root) | Runs the five services: `postgres`, `minio`, `redis`, `api` and `worker`. |
+| `.env.example` | Template of the variables read by Compose. The real `.env` is ignored by Git. |
+
+The Dockerfiles live in `docker/` while their build contexts are `api/` and `worker/`, so the application folders are not modified.
+
+### Services
+
+| Service | Image | Published port | Data volume | Role |
+|---|---|---|---|---|
+| `postgres` | `postgres:16` | `5433` (container `5432`) | `pgdata` | Metadata, status and extracted text. `database/init.sql` creates the tables on the first start. Healthcheck with `pg_isready`. |
+| `minio` | `pgsty/silo` (MinIO-compatible) | `9000` (S3 API), `9001` (console) | `silodata` | Stores the original PDF files. |
+| `redis` | `redis:7` | `6379` | `redisdata` | Job queue, with AOF persistence. |
+| `api` | built from `docker/api/Dockerfile` | `8000` | none | Document API, Swagger and the upload web page. |
+| `worker` | built from `docker/worker/Dockerfile` | none | none | Runs the OCR jobs. Can be started in several replicas. |
+
+The official `minio/minio` image was removed from Docker Hub, so the project uses `pgsty/silo`, a compatible community fork (same variables, ports and command).
+
+### Networking
+
+Compose creates one network for the project. Every service reaches the others by its service name, never by `localhost`:
+
+| From | To | Address |
+|---|---|---|
+| `api`, `worker` | PostgreSQL | `postgres:5432` |
+| `api`, `worker` | MinIO | `minio:9000` |
+| `api`, `worker` | Redis | `redis:6379` |
+
+The port `5433` of PostgreSQL is only the port published on the host (to avoid a clash with a local PostgreSQL). Inside the network the port is `5432`.
+
+`api` and `worker` wait for PostgreSQL to be healthy (`depends_on` with `condition: service_healthy`) and restart automatically if they stop (`restart: unless-stopped`).
+
+### Configuration
+
+No password is written in a Dockerfile or in the Compose file. Compose reads the values from a local `.env` file (ignored by Git) and injects them into the containers as environment variables.
+
+| Variable | Used for |
+|---|---|
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | PostgreSQL account, also used to build `DATABASE_URL` of the API and the worker |
+| `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` | MinIO account, also used by the API and the worker as `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY` |
+| `APP_VERSION` (optional) | Version shown by `/health`, `dev` by default. Jenkins sets it to the Git commit ID. |
+
+Use letters and digits only in the passwords: characters such as `@`, `:` or `/` would break the PostgreSQL connection URL.
+
+### Run the application with Docker Compose
+
+Prerequisites: Docker Desktop (or Docker Engine with the Compose plugin) running.
+
+1. Create the `.env` file from the template and fill in the values:
+
+```bash
+cp .env.example .env        # Windows: copy .env.example .env
+```
+
+2. Build the images and start the five services:
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+All services must be `running`, and `postgres` and `api` `healthy`. The first build is longer because Tesseract and the dependencies are downloaded.
+
+3. Use the application:
+
+| What | Address |
+|---|---|
+| Web page (upload a PDF, follow its status, read the text) | http://localhost:8000 |
+| Swagger UI | http://localhost:8000/docs |
+| Health check | http://localhost:8000/health |
+| Metrics | http://localhost:8000/metrics |
+| MinIO console (login with `MINIO_ROOT_USER` and `MINIO_ROOT_PASSWORD`) | http://localhost:9001 |
+
+Upload a PDF: its status goes from `QUEUED` to `PROCESSING` and `COMPLETED`, then `GET /documents/{id}/text` returns the extracted text. The `documents` bucket is created in MinIO by the API at the first upload.
+
+### Useful commands
+
+```bash
+docker compose logs -f worker      # follow the logs of a service
+docker compose up -d --scale worker=2   # run two OCR workers
+docker compose restart worker      # restart a service
+docker compose exec postgres psql -U <POSTGRES_USER> -d <POSTGRES_DB> -c "SELECT id, status, filename FROM documents;"
+docker compose exec redis redis-cli ping
+docker compose down                # stop and remove the containers, keep the data
+docker compose down -v             # also delete the volumes (all data is lost)
+```
+
+With two workers, an atomic claim in the database guarantees that a document is processed by only one of them.
+
+### Build the images alone (used by Jenkins)
+
+```bash
+docker build -f docker/api/Dockerfile --build-arg APP_VERSION=<tag> -t <registry>/document-ocr-api:<tag> api
+docker build -f docker/worker/Dockerfile -t <registry>/document-ocr-worker:<tag> worker
+```
+
+### Design decisions
+
+- **Two independent images.** The API and the worker have their own Dockerfile, dependencies and configuration, so they are built, versioned and scaled separately.
+- **Layer cache.** `requirements.txt` is copied and installed before the source code, so a code change does not reinstall the dependencies.
+- **Lightweight and safer images.** `slim` base image, no pip cache, and a non-root user in both images.
+- **Configuration from the environment.** The images contain no credential, so the same images run in Docker Compose and in Kubernetes (ConfigMap and Secret).
+- **Persistent data.** PostgreSQL, MinIO and Redis use named volumes, so the data survives `docker compose down` and a container restart.
+- **Start order and recovery.** The services wait for a healthy database, and `restart: unless-stopped` brings back a stopped container.
+
+### Troubleshooting
+
+| Problem | Cause and fix |
+|---|---|
+| `failed to connect to the docker API` | Docker Desktop is not running. Start it and wait for "Engine running". |
+| `variable is not set` warnings, PostgreSQL exits at startup | The `.env` file is missing or incomplete. Create it from `.env.example`, then `docker compose down -v` and `docker compose up -d`. |
+| `relation "documents" does not exist` | `init.sql` runs only when the `pgdata` volume is created. Run `docker compose down -v`, then `docker compose up -d`. |
+| `port is already allocated` | Another program or container uses the port (`8000`, `5433`, `6379`, `9000`, `9001`). Stop it or change the published port. |
 
 ## Jenkins pipeline and container registry (Zaki)
 
