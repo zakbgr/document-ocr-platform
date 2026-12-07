@@ -36,21 +36,23 @@ PostgreSQL stocke les métadonnées et les résultats. MinIO stocke les octets d
 
 | Élément | Valeur |
 | --- | --- |
-| Image | `bitnamilegacy/minio:latest` (image de remplacement, voir la remarque ci-dessous) |
+| Image | `pgsty/silo:RELEASE.2026-09-16T00-00-00Z` (fork communautaire de MinIO, tag fixé) |
 | Ports | 9000 (API S3) et 9001 (console) |
-| Données | `/bitnami/minio/data` (avec l'image officielle : `/data`) |
-| Bucket | `documents`, privé, créé au démarrage via `MINIO_DEFAULT_BUCKETS` |
+| Données | `/data` |
+| Bucket | `documents`, privé, créé par l'API si absent |
 | Clé d'objet | `{document_id}/original.pdf`, type `application/pdf` |
 | Limite | 20 Mo par fichier, vérifiée par l'API |
 
-Remarque : `bitnamilegacy/minio` n'est pas une image officielle, car `minio/minio` n'était pas accessible. À valider avec l'équipe avant Kubernetes.
+Remarque : `minio/minio` n'est plus accessible sur Docker Hub et `bitnamilegacy/minio` est gelée (plus de mises à jour, suppression possible). L'équipe utilise `pgsty/silo` avec un tag fixe, jamais `latest`. Une copie de l'image est conservée avec `docker save`. Compose, Kubernetes et les README doivent citer la même image et le même chemin.
 
 ### Pour Kubernetes (Abdou)
 
-- **PVC `minio-pvc`** : `ReadWriteOnce`, taille de départ suggérée 5 Gi (à ajuster), montée sur le chemin de données de l'image choisie.
+- **PVC `minio-pvc`** : `ReadWriteOnce`, taille de départ suggérée 5 Gi (à ajuster), montée sur `/data`.
 - **Secret** `minio-secret`, clés : `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`.
 - Variables non sensibles : `MINIO_ENDPOINT=minio:9000`, `MINIO_BUCKET=documents`.
-- Le service doit s'appeler `minio`. Le bucket doit exister avant la première utilisation (Job d'init ou variable de l'image).
+- Le service doit s'appeler `minio`. Commande : `server /data --console-address ":9001"`.
+- Tester les permissions d'écriture du volume sur Kubernetes (utilisateur du conteneur, `fsGroup` si besoin).
+- L'API crée le bucket si besoin, donc pas de Job d'init obligatoire.
 
 ## 4. Requêtes de monitoring
 
