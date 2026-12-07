@@ -152,7 +152,7 @@ Real values live in a local `.env` file that Git ignores. Only the `.env.example
 
 ```powershell
 docker run -d --name ocr-postgres -e POSTGRES_USER=ocr -e POSTGRES_PASSWORD=<password> -e POSTGRES_DB=ocr -p 5433:5432 postgres:16-alpine
-docker run -d --name ocr-minio -p 9000:9000 -p 9001:9001 -e MINIO_ROOT_USER=<user> -e MINIO_ROOT_PASSWORD=<password> -v ocr-minio-data:/data docker.io/pgsty/silo:<release-tag> server /data --console-address ":9001"
+docker run -d --name ocr-minio -p 9000:9000 -p 9001:9001 -e MINIO_ROOT_USER=<user> -e MINIO_ROOT_PASSWORD=<password> -v ocr-minio-data:/data docker.io/pgsty/silo:RELEASE.2026-09-16T00-00-00Z server /data --console-address ":9001"
 docker run -d --name ocr-redis -p 6379:6379 redis:7-alpine
 ```
 
