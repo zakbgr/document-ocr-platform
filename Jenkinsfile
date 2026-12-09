@@ -8,9 +8,11 @@ pipeline {
     }
 
     stages {
+
         stage('Checkout') {
             steps {
                 echo 'Checking out the source code...'
+
                 checkout scm
 
                 sh '''
@@ -35,12 +37,20 @@ pipeline {
                     python -m pip install -r api/requirements.txt
                     python -m pip install -r worker/requirements.txt
 
-                    python -m pytest -v
+                    mkdir -p reports
+
+                    python -m pytest -v --junitxml=reports/junit.xml
                 '''
+            }
+
+            post {
+                always {
+                    junit 'reports/junit.xml'
+                }
             }
         }
 
-        stage('Docker Build') {
+        stage('Build API Docker Image') {
             steps {
                 echo 'Building API Docker image...'
 
@@ -54,15 +64,31 @@ pipeline {
             }
         }
 
+        stage('Build Worker Docker Image') {
+            steps {
+                echo 'Building Worker Docker image...'
+
+                sh '''
+                    docker build \
+                        -f docker/worker/Dockerfile \
+                        -t document-ocr-worker:$(git rev-parse --short HEAD) \
+                        .
+                '''
+            }
+        }
     }
 
     post {
         success {
             echo 'Pipeline completed successfully!'
         }
+
         failure {
             echo 'Pipeline failed. Check the logs.'
         }
+
+        always {
+            echo 'CI pipeline execution finished.'
+        }
     }
 }
-
