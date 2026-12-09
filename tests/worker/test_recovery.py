@@ -53,7 +53,7 @@ def test_stale_processing_document_is_queued_again(session_factory, get_document
 def test_recent_processing_document_is_left_alone(session_factory, get_document):
     doc_id = add(session_factory, "PROCESSING", started_ago=30)
     queue = FakeQueue()
-    assert sweep(session_factory, queue) == {"reclaimed": 0, "requeued": 0, "errors": 0}
+    assert sweep(session_factory, queue) == {"reclaimed": 0, "requeued": 0,"abandoned": 0, "errors": 0}
     assert queue.jobs == [] and get_document(doc_id).status == "PROCESSING"
 
 
@@ -74,10 +74,24 @@ def test_recent_queued_document_is_left_alone(session_factory):
 def test_final_documents_are_never_touched(session_factory):
     add(session_factory, "COMPLETED", updated_ago=100000)
     add(session_factory, "FAILED", updated_ago=100000)
-    add(session_factory, "UPLOADED", updated_ago=100000)
     queue = FakeQueue()
-    assert sweep(session_factory, queue) == {"reclaimed": 0, "requeued": 0, "errors": 0}
+    assert sweep(session_factory, queue) == {"reclaimed": 0, "requeued": 0, "abandoned": 0, "errors": 0}
 
+
+def test_old_upload_that_was_never_queued_is_marked_failed(session_factory, get_document):
+    doc_id = add(session_factory, "UPLOADED", updated_ago=settings.abandoned_after_seconds + 60)
+    queue = FakeQueue()
+    assert sweep(session_factory, queue)["abandoned"] == 1
+    assert queue.jobs == []                                   # nobody asked for this document
+    doc = get_document(doc_id)
+    assert doc.status == "FAILED" and "never queued" in doc.error_message
+    assert sweep(session_factory, queue)["abandoned"] == 0    # final: not touched again
+
+
+def test_recent_upload_is_left_alone(session_factory, get_document):
+    doc_id = add(session_factory, "UPLOADED", updated_ago=60)  # the API may be about to queue it
+    assert sweep(session_factory, FakeQueue())["abandoned"] == 0
+    assert get_document(doc_id).status == "UPLOADED"
 
 def test_redis_down_does_not_crash_the_check(session_factory, get_document):
     doc_id = add(session_factory, "PROCESSING", started_ago=settings.stale_processing_seconds + 60)
