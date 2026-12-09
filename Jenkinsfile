@@ -72,7 +72,7 @@ pipeline {
                     docker build \
                         -f docker/worker/Dockerfile \
                         -t document-ocr-worker:$(git rev-parse --short HEAD) \
-                        .
+                        worker/
                 '''
             }
         }
