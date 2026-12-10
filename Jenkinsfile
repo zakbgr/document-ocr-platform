@@ -78,17 +78,17 @@ pipeline {
         }
 
 
-        stage('Push Docker Images') {
+    stage('Push Docker Images') {
             steps {
-        echo 'Pushing Docker images to Docker Hub...'
+            echo 'Pushing Docker images to Docker Hub...'
 
-        withCredentials([
+            withCredentials([
             usernamePassword(
                 credentialsId: 'dockerhub-credentials',
                 usernameVariable: 'DOCKERHUB_USERNAME',
                 passwordVariable: 'DOCKERHUB_TOKEN'
             )
-        ]) {
+            ]) {
             sh '''
                 set -eu
                 set +x
@@ -138,11 +138,149 @@ pipeline {
 
                 echo "All Docker images pushed successfully!"
             '''
+            }
+            }
+            }
+
+
+        
+        stage('Smoke Test Docker Images') {
+            steps {
+                sh '''
+                    set -eu
+
+                    SHORT_SHA=$(git rev-parse --short HEAD)
+
+                    API_IMAGE="document-ocr-api:${SHORT_SHA}"
+                    WORKER_IMAGE="document-ocr-worker:${SHORT_SHA}"
+
+                    NETWORK="ocr-smoke-${BUILD_NUMBER}"
+                    REDIS_CONTAINER="ocr-smoke-redis-${BUILD_NUMBER}"
+                    API_CONTAINER="ocr-smoke-api-${BUILD_NUMBER}"
+                    WORKER_CONTAINER="ocr-smoke-worker-${BUILD_NUMBER}"
+
+                    cleanup() {
+                        docker rm -f "$API_CONTAINER" "$WORKER_CONTAINER" "$REDIS_CONTAINER" >/dev/null 2>&1 || true
+                        docker network rm "$NETWORK" >/dev/null 2>&1 || true
+                    }
+
+                    trap cleanup EXIT
+
+                    echo "=== Creating isolated smoke-test network ==="
+                    docker network create "$NETWORK"
+
+                    echo "=== Starting temporary Redis ==="
+                    docker run -d \
+                        --name "$REDIS_CONTAINER" \
+                        --network "$NETWORK" \
+                        --network-alias redis \
+                        redis:7
+
+                    REDIS_READY=0
+                    for i in $(seq 1 20); do
+                        if docker exec "$REDIS_CONTAINER" redis-cli ping 2>/dev/null | grep -q PONG; then
+                            REDIS_READY=1
+                            break
+                        fi
+                        sleep 2
+                    done
+
+                    if [ "$REDIS_READY" -ne 1 ]; then
+                        echo "Redis did not become ready"
+                        docker logs "$REDIS_CONTAINER"
+                        exit 1
+                    fi
+
+                    echo "=== Checking API container ==="
+
+                    docker run -d \
+                        --name "$API_CONTAINER" \
+                        --network "$NETWORK" \
+                        -e DATABASE_URL="postgresql://smoke:smoke@postgres:5432/smoke" \
+                        -e MINIO_ACCESS_KEY="smoke" \
+                        -e MINIO_SECRET_KEY="smoke" \
+                        -e MINIO_ENDPOINT="minio:9000" \
+                        -e REDIS_HOST="redis" \
+                        -e REDIS_PORT="6379" \
+                        "$API_IMAGE"
+
+                    API_READY=0
+
+                    for i in $(seq 1 30); do
+                        if docker exec "$API_CONTAINER" python -c \
+                            'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health")' \
+                            >/dev/null 2>&1; then
+                            API_READY=1
+                            break
+                        fi
+                        sleep 2
+                    done
+
+                    if [ "$API_READY" -ne 1 ]; then
+                        echo "API failed to become ready"
+                        docker logs "$API_CONTAINER"
+                        exit 1
+                    fi
+
+                    docker exec "$API_CONTAINER" python -c \
+                        'import json, urllib.request; d=json.load(urllib.request.urlopen("http://127.0.0.1:8000/health")); assert d["status"] == "ok", d; print("API health:", d)'
+
+                    echo "=== Checking Worker OCR dependencies ==="
+
+                    docker run --rm \
+                        --network "$NETWORK" \
+                        --entrypoint sh \
+                        "$WORKER_IMAGE" \
+                        -c 'command -v tesseract && command -v pdftoppm'
+
+                    echo "=== Starting Worker container ==="
+
+                    docker run -d \
+                        --name "$WORKER_CONTAINER" \
+                        --network "$NETWORK" \
+                        -e DATABASE_URL="postgresql://smoke:smoke@postgres:5432/smoke" \
+                        -e MINIO_ACCESS_KEY="smoke" \
+                        -e MINIO_SECRET_KEY="smoke" \
+                        -e MINIO_ENDPOINT="minio:9000" \
+                        -e REDIS_HOST="redis" \
+                        -e REDIS_PORT="6379" \
+                        -e QUEUE_NAME="ocr" \
+                        -e OCR_LANGUAGE="eng" \
+                        "$WORKER_IMAGE"
+
+                    WORKER_READY=0
+
+                    for i in $(seq 1 20); do
+                        if ! docker inspect -f '{{.State.Running}}' "$WORKER_CONTAINER" 2>/dev/null | grep -q true; then
+                            echo "Worker container stopped unexpectedly"
+                            docker logs "$WORKER_CONTAINER"
+                            exit 1
+                        fi
+
+                        if docker logs "$WORKER_CONTAINER" 2>&1 | grep -q "Waiting for jobs on queue"; then
+                            WORKER_READY=1
+                            break
+                        fi
+
+                        sleep 2
+                    done
+
+                    if [ "$WORKER_READY" -ne 1 ]; then
+                        echo "Worker did not start correctly"
+                        docker logs "$WORKER_CONTAINER"
+                        exit 1
+                    fi
+
+                    echo "Worker started and connected to Redis."
+
+                    echo "=== Docker smoke tests passed ==="
+                '''
+            }
         }
-    }
-}
+
 
     }
+
 
     post {
         success {
