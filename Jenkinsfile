@@ -76,6 +76,72 @@ pipeline {
                 '''
             }
         }
+
+
+        stage('Push Docker Images') {
+            steps {
+        echo 'Pushing Docker images to Docker Hub...'
+
+        withCredentials([
+            usernamePassword(
+                credentialsId: 'dockerhub-credentials',
+                usernameVariable: 'DOCKERHUB_USERNAME',
+                passwordVariable: 'DOCKERHUB_TOKEN'
+            )
+        ]) {
+            sh '''
+                set -eu
+                set +x
+
+                IMAGE_TAG=$(git rev-parse --short HEAD)
+
+                API_LOCAL="document-ocr-api:${IMAGE_TAG}"
+                WORKER_LOCAL="document-ocr-worker:${IMAGE_TAG}"
+
+                API_REMOTE="${DOCKERHUB_USERNAME}/document-ocr-api"
+                WORKER_REMOTE="${DOCKERHUB_USERNAME}/document-ocr-worker"
+
+                echo "Logging in to Docker Hub..."
+
+                printf '%s' "$DOCKERHUB_TOKEN" | \
+                    docker login \
+                    --username "$DOCKERHUB_USERNAME" \
+                    --password-stdin
+
+                trap 'docker logout >/dev/null 2>&1 || true' EXIT
+
+                echo "Tagging images..."
+
+                docker tag "$API_LOCAL" "${API_REMOTE}:${IMAGE_TAG}"
+                docker tag "$API_LOCAL" "${API_REMOTE}:latest"
+
+                docker tag "$WORKER_LOCAL" "${WORKER_REMOTE}:${IMAGE_TAG}"
+                docker tag "$WORKER_LOCAL" "${WORKER_REMOTE}:latest"
+
+                echo "================================"
+                echo "Pushing API image: ${IMAGE_TAG}"
+                echo "================================"
+
+                timeout 10m docker push "${API_REMOTE}:${IMAGE_TAG}"
+                timeout 10m docker push "${API_REMOTE}:latest"
+
+                echo "API image pushed successfully!"
+
+                echo "================================"
+                echo "Pushing Worker image: ${IMAGE_TAG}"
+                echo "================================"
+
+                timeout 10m docker push "${WORKER_REMOTE}:${IMAGE_TAG}"
+                timeout 10m docker push "${WORKER_REMOTE}:latest"
+
+                echo "Worker image pushed successfully!"
+
+                echo "All Docker images pushed successfully!"
+            '''
+        }
+    }
+}
+
     }
 
     post {
