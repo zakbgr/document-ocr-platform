@@ -277,71 +277,81 @@ pipeline {
 
 
 
-stage('Deploy to Kubernetes') {
-    steps {
-        echo 'Deploying application to Kubernetes...'
 
-        withCredentials([
-            file(
-                credentialsId: 'minikube-kubeconfig',
-                variable: 'KUBECONFIG'
-            )
-        ]) {
-            sh '''
-                set -e
+        stage('Deploy to Kubernetes') {
+            steps {
+                echo 'Deploying application to Kubernetes...'
 
-                echo "Checking Kubernetes connection..."
-                kubectl get nodes
+                withCredentials([
+                    file(
+                        credentialsId: 'minikube-kubeconfig',
+                        variable: 'KUBECONFIG'
+                    )
+                ]) {
+                    sh '''
+                        set -eu
 
-                echo "Applying Kubernetes namespace..."
-                kubectl apply -f kubernetes/namespace.yaml
+                        IMAGE_TAG=$(git rev-parse --short=7 HEAD)
 
-                echo "Applying Kubernetes configurations..."
-                kubectl apply -f kubernetes/configmap.yaml
-                kubectl apply -f kubernetes/postgres-init-configmap.yaml
-                kubectl apply -f kubernetes/storage.yaml
+                        echo "================================"
+                        echo "Kubernetes deployment"
+                        echo "Image tag: ${IMAGE_TAG}"
+                        echo "================================"
 
-                echo "Applying Kubernetes services..."
-                kubectl apply -f kubernetes/api-service.yaml
-                kubectl apply -f kubernetes/worker-service.yaml
-                kubectl apply -f kubernetes/postgres-service.yaml
-                kubectl apply -f kubernetes/redis-service.yaml
-                kubectl apply -f kubernetes/minio-service.yaml
+                        echo "Checking Kubernetes connection..."
+                        kubectl get nodes
 
-                echo "Applying Kubernetes deployments..."
-                kubectl apply -f kubernetes/postgres-deployment.yaml
-                kubectl apply -f kubernetes/redis-deployment.yaml
-                kubectl apply -f kubernetes/minio-deployment.yaml
-                kubectl apply -f kubernetes/api-deployment.yaml
-                kubectl apply -f kubernetes/worker-deployment.yaml
+                        echo "Applying namespace..."
+                        kubectl apply -f kubernetes/namespace.yaml
 
-                IMAGE_TAG=$(git rev-parse --short=7 HEAD)
+                        echo "Applying configurations..."
+                        kubectl apply -f kubernetes/configmap.yaml
+                        kubectl apply -f kubernetes/postgres-init-configmap.yaml
+                        kubectl apply -f kubernetes/storage.yaml
 
-                echo "Updating application images to tag: ${IMAGE_TAG}"
+                        echo "Applying services..."
+                        kubectl apply -f kubernetes/api-service.yaml
+                        kubectl apply -f kubernetes/worker-service.yaml
+                        kubectl apply -f kubernetes/postgres-service.yaml
+                        kubectl apply -f kubernetes/redis-service.yaml
+                        kubectl apply -f kubernetes/minio-service.yaml
 
-                kubectl set image deployment/api \
-                    api=zacktherealworld/document-ocr-api:${IMAGE_TAG} \
-                    -n document-ocr
+                        echo "Deploying PostgreSQL..."
+                        kubectl apply -f kubernetes/postgres-deployment.yaml
 
-                kubectl set image deployment/worker \
-                    wait-for-dependencies=zacktherealworld/document-ocr-worker:${IMAGE_TAG} \
-                    worker=zacktherealworld/document-ocr-worker:${IMAGE_TAG} \
-                    -n document-ocr
+                        echo "Deploying Redis..."
+                        kubectl apply -f kubernetes/redis-deployment.yaml
 
-                echo "Waiting for API rollout..."
-                kubectl rollout status deployment/api \
-                    -n document-ocr --timeout=180s
+                        echo "Deploying MinIO..."
+                        kubectl apply -f kubernetes/minio-deployment.yaml
 
-                echo "Waiting for Worker rollout..."
-                kubectl rollout status deployment/worker \
-                    -n document-ocr --timeout=180s
+                        echo "Deploying API with commit image..."
+                        sed "s|document-ocr-api:latest|zacktherealworld/document-ocr-api:${IMAGE_TAG}|g" \
+                            kubernetes/api-deployment.yaml | kubectl apply -f -
 
-                echo "Kubernetes deployment completed successfully!"
-                kubectl get pods -n document-ocr
-            '''
+                        echo "Deploying Worker with commit image..."
+                        sed "s|document-ocr-worker:latest|zacktherealworld/document-ocr-worker:${IMAGE_TAG}|g" \
+                            kubernetes/worker-deployment.yaml | kubectl apply -f -
+
+                        echo "Waiting for API rollout..."
+                        kubectl rollout status deployment/api \
+                            -n document-ocr --timeout=300s
+
+                        echo "Waiting for Worker rollout..."
+                        kubectl rollout status deployment/worker \
+                            -n document-ocr --timeout=300s
+
+                        echo "================================"
+                        echo "Deployment completed successfully!"
+                        echo "================================"
+
+                        kubectl get deployments -n document-ocr
+                        kubectl get pods -n document-ocr
+                    '''
+                }
+            }
         }
-    }
-}
+
 
 
 
