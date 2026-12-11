@@ -1,0 +1,12 @@
+# Headless service for OCR worker pods (the worker consumes from Redis and exposes no port).
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker
+  namespace: document-ocr
+  labels:
+    app: worker
+spec:
+  clusterIP: None
+  selector:
+    app: worker

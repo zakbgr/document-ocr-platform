@@ -1,0 +1,27 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ocr-config
+  namespace: document-ocr
+data:
+  MINIO_ENDPOINT: "minio:9000"
+  MINIO_BUCKET: "documents"
+  MINIO_SECURE: "false"
+  REDIS_HOST: "redis"
+  REDIS_PORT: "6379"
+  QUEUE_NAME: "ocr"
+  JOB_TIMEOUT: "600"
+  JOB_RETRIES: "3"
+  RETRY_BACKOFF_SECONDS: "2"
+  MAX_UPLOAD_MB: "20"
+  APP_VERSION: "dev"
+  DB_AUTO_CREATE: "false"
+  OCR_LANGUAGE: "eng"
+  OCR_DPI: "200"
+  MAX_PAGES: "20"
+  STALE_PROCESSING_SECONDS: "900"
+  REQUEUE_AFTER_SECONDS: "600"
+  RECOVERY_INTERVAL_SECONDS: "60"
+  ABANDONED_AFTER_SECONDS: "3600"
+  LOG_LEVEL: "INFO"
+  PGDATA: "/var/lib/postgresql/data/pgdata"
