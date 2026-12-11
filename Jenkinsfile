@@ -255,8 +255,8 @@ pipeline {
                 echo "Pushing API image: ${IMAGE_TAG}"
                 echo "================================"
 
-                timeout 10m docker push "${API_REMOTE}:${IMAGE_TAG}"
-                timeout 10m docker push "${API_REMOTE}:latest"
+                timeout 20m docker push "${API_REMOTE}:${IMAGE_TAG}"
+                timeout 20m docker push "${API_REMOTE}:latest"
 
                 echo "API image pushed successfully!"
 
@@ -264,8 +264,8 @@ pipeline {
                 echo "Pushing Worker image: ${IMAGE_TAG}"
                 echo "================================"
 
-                timeout 10m docker push "${WORKER_REMOTE}:${IMAGE_TAG}"
-                timeout 10m docker push "${WORKER_REMOTE}:latest"
+                timeout 20m docker push "${WORKER_REMOTE}:${IMAGE_TAG}"
+                timeout 20m docker push "${WORKER_REMOTE}:latest"
 
                 echo "Worker image pushed successfully!"
 
