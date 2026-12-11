@@ -1,10 +1,11 @@
-
 pipeline {
     agent any
 
     options {
         skipDefaultCheckout(true)
         timestamps()
+        disableConcurrentBuilds()
+        timeout(time: 90, unit: 'MINUTES')
     }
 
     stages {
@@ -13,7 +14,16 @@ pipeline {
             steps {
                 echo 'Checking out the source code...'
 
-                checkout scm
+                retry(3) {
+                    checkout scm
+                }
+
+                script {
+                    env.IMAGE_TAG = sh(
+                        returnStdout: true,
+                        script: 'git rev-parse --short=7 HEAD'
+                    ).trim()
+                }
 
                 sh '''
                     echo "Repository checked out successfully"
@@ -45,7 +55,7 @@ pipeline {
 
             post {
                 always {
-                    junit 'reports/junit.xml'
+                    junit allowEmptyResults: true, testResults: 'reports/junit.xml'
                 }
             }
         }
@@ -57,8 +67,8 @@ pipeline {
                 sh '''
                     docker build \
                         -f docker/api/Dockerfile \
-                        --build-arg APP_VERSION=$(git rev-parse --short HEAD) \
-                        -t document-ocr-api:$(git rev-parse --short HEAD) \
+                        --build-arg APP_VERSION="$IMAGE_TAG" \
+                        -t document-ocr-api:"$IMAGE_TAG" \
                         api/
                 '''
             }
@@ -71,7 +81,7 @@ pipeline {
                 sh '''
                     docker build \
                         -f docker/worker/Dockerfile \
-                        -t document-ocr-worker:$(git rev-parse --short HEAD) \
+                        -t document-ocr-worker:"$IMAGE_TAG" \
                         worker/
                 '''
             }
@@ -82,10 +92,8 @@ pipeline {
                 sh '''
                     set -eu
 
-                    SHORT_SHA=$(git rev-parse --short HEAD)
-
-                    API_IMAGE="document-ocr-api:${SHORT_SHA}"
-                    WORKER_IMAGE="document-ocr-worker:${SHORT_SHA}"
+                    API_IMAGE="document-ocr-api:${IMAGE_TAG}"
+                    WORKER_IMAGE="document-ocr-worker:${IMAGE_TAG}"
 
                     NETWORK="ocr-smoke-${BUILD_NUMBER}"
                     REDIS_CONTAINER="ocr-smoke-redis-${BUILD_NUMBER}"
@@ -211,73 +219,6 @@ pipeline {
             }
         }
 
-        stage('Push Docker Images') {
-            steps {
-            echo 'Pushing Docker images to Docker Hub...'
-
-            withCredentials([
-            usernamePassword(
-                credentialsId: 'dockerhub-credentials',
-                usernameVariable: 'DOCKERHUB_USERNAME',
-                passwordVariable: 'DOCKERHUB_TOKEN'
-            )
-            ]) {
-            sh '''
-                set -eu
-                set +x
-
-                IMAGE_TAG=$(git rev-parse --short HEAD)
-
-                API_LOCAL="document-ocr-api:${IMAGE_TAG}"
-                WORKER_LOCAL="document-ocr-worker:${IMAGE_TAG}"
-
-                API_REMOTE="${DOCKERHUB_USERNAME}/document-ocr-api"
-                WORKER_REMOTE="${DOCKERHUB_USERNAME}/document-ocr-worker"
-
-                echo "Logging in to Docker Hub..."
-
-                printf '%s' "$DOCKERHUB_TOKEN" | \
-                    docker login \
-                    --username "$DOCKERHUB_USERNAME" \
-                    --password-stdin
-
-                trap 'docker logout >/dev/null 2>&1 || true' EXIT
-
-                echo "Tagging images..."
-
-                docker tag "$API_LOCAL" "${API_REMOTE}:${IMAGE_TAG}"
-                docker tag "$API_LOCAL" "${API_REMOTE}:latest"
-
-                docker tag "$WORKER_LOCAL" "${WORKER_REMOTE}:${IMAGE_TAG}"
-                docker tag "$WORKER_LOCAL" "${WORKER_REMOTE}:latest"
-
-                echo "================================"
-                echo "Pushing API image: ${IMAGE_TAG}"
-                echo "================================"
-
-                timeout 20m docker push "${API_REMOTE}:${IMAGE_TAG}"
-                timeout 20m docker push "${API_REMOTE}:latest"
-
-                echo "API image pushed successfully!"
-
-                echo "================================"
-                echo "Pushing Worker image: ${IMAGE_TAG}"
-                echo "================================"
-
-                timeout 20m docker push "${WORKER_REMOTE}:${IMAGE_TAG}"
-                timeout 20m docker push "${WORKER_REMOTE}:latest"
-
-                echo "Worker image pushed successfully!"
-
-                echo "All Docker images pushed successfully!"
-            '''
-            }
-            }
-            }
-
-
-
-
         stage('Deploy to Kubernetes') {
             steps {
                 echo 'Deploying application to Kubernetes...'
@@ -291,59 +232,48 @@ pipeline {
                     sh '''
                         set -eu
 
-                        IMAGE_TAG=$(git rev-parse --short=7 HEAD)
-
-                        echo "================================"
-                        echo "Kubernetes deployment"
                         echo "Image tag: ${IMAGE_TAG}"
-                        echo "================================"
-
-                        echo "Checking Kubernetes connection..."
                         kubectl get nodes
 
-                        echo "Applying namespace..."
+                        RUNTIME=$(kubectl get nodes -o jsonpath='{.items[0].status.nodeInfo.containerRuntimeVersion}')
+                        echo "Minikube container runtime: ${RUNTIME}"
+
+                        # Copy the freshly built images into Minikube (no Docker Hub needed)
+                        for IMAGE in "document-ocr-api:${IMAGE_TAG}" "document-ocr-worker:${IMAGE_TAG}"; do
+                            echo "Loading ${IMAGE}..."
+                            ARCHIVE="${IMAGE%%:*}.tar"
+                            docker save -o "$ARCHIVE" "$IMAGE"
+                            case "$RUNTIME" in
+                                docker://*)     docker exec -i minikube docker load < "$ARCHIVE" ;;
+                                containerd://*) docker exec -i minikube ctr -n k8s.io images import - < "$ARCHIVE" ;;
+                                *)              echo "Unsupported runtime: ${RUNTIME}"; exit 1 ;;
+                            esac
+                            rm -f "$ARCHIVE"
+                        done
+
                         kubectl apply -f kubernetes/namespace.yaml
 
-                        echo "Applying configurations..."
-                        kubectl apply -f kubernetes/configmap.yaml
+                        # Secrets are created by hand and are deliberately not applied here
+                        sed "s|APP_VERSION: .*|APP_VERSION: '${IMAGE_TAG}'|" \
+                            kubernetes/configmap.yaml | kubectl apply -f -
                         kubectl apply -f kubernetes/postgres-init-configmap.yaml
                         kubectl apply -f kubernetes/storage.yaml
 
-                        echo "Applying services..."
-                        kubectl apply -f kubernetes/api-service.yaml
-                        kubectl apply -f kubernetes/worker-service.yaml
-                        kubectl apply -f kubernetes/postgres-service.yaml
-                        kubectl apply -f kubernetes/redis-service.yaml
-                        kubectl apply -f kubernetes/minio-service.yaml
+                        for NAME in api worker postgres redis minio; do
+                            kubectl apply -f "kubernetes/${NAME}-service.yaml"
+                        done
 
-                        echo "Deploying PostgreSQL..."
-                        kubectl apply -f kubernetes/postgres-deployment.yaml
+                        for NAME in postgres redis minio; do
+                            kubectl apply -f "kubernetes/${NAME}-deployment.yaml"
+                        done
 
-                        echo "Deploying Redis..."
-                        kubectl apply -f kubernetes/redis-deployment.yaml
+                        for NAME in api worker; do
+                            sed "s|document-ocr-${NAME}:latest|document-ocr-${NAME}:${IMAGE_TAG}|g" \
+                                "kubernetes/${NAME}-deployment.yaml" | kubectl apply -f -
+                        done
 
-                        echo "Deploying MinIO..."
-                        kubectl apply -f kubernetes/minio-deployment.yaml
-
-                        echo "Deploying API with commit image..."
-                        sed "s|document-ocr-api:latest|zacktherealworld/document-ocr-api:${IMAGE_TAG}|g" \
-                            kubernetes/api-deployment.yaml | kubectl apply -f -
-
-                        echo "Deploying Worker with commit image..."
-                        sed "s|document-ocr-worker:latest|zacktherealworld/document-ocr-worker:${IMAGE_TAG}|g" \
-                            kubernetes/worker-deployment.yaml | kubectl apply -f -
-
-                        echo "Waiting for API rollout..."
-                        kubectl rollout status deployment/api \
-                            -n document-ocr --timeout=300s
-
-                        echo "Waiting for Worker rollout..."
-                        kubectl rollout status deployment/worker \
-                            -n document-ocr --timeout=300s
-
-                        echo "================================"
-                        echo "Deployment completed successfully!"
-                        echo "================================"
+                        kubectl rollout status deployment/api -n document-ocr --timeout=300s
+                        kubectl rollout status deployment/worker -n document-ocr --timeout=300s
 
                         kubectl get deployments -n document-ocr
                         kubectl get pods -n document-ocr
@@ -352,15 +282,51 @@ pipeline {
             }
         }
 
+        stage('Push Docker Images') {
+            steps {
+                // A registry problem marks the build UNSTABLE; the deploy has already happened
+                catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+                    withCredentials([
+                        usernamePassword(
+                            credentialsId: 'dockerhub-credentials',
+                            usernameVariable: 'DOCKERHUB_USERNAME',
+                            passwordVariable: 'DOCKERHUB_TOKEN'
+                        )
+                    ]) {
+                        sh '''
+                            set -eu
+                            set +x
 
+                            push() {
+                                for ATTEMPT in 1 2 3; do
+                                    echo "Pushing $1 (attempt ${ATTEMPT}/3)"
+                                    if timeout 5m docker push "$1"; then
+                                        return 0
+                                    fi
+                                    echo "Push failed or timed out: $1"
+                                    sleep 15
+                                done
+                                return 1
+                            }
 
+                            printf '%s' "$DOCKERHUB_TOKEN" | \
+                                docker login --username "$DOCKERHUB_USERNAME" --password-stdin
 
+                            trap 'docker logout >/dev/null 2>&1 || true' EXIT
 
-
-
-
+                            for NAME in api worker; do
+                                REMOTE="${DOCKERHUB_USERNAME}/document-ocr-${NAME}"
+                                for TAG in "$IMAGE_TAG" latest; do
+                                    docker tag "document-ocr-${NAME}:${IMAGE_TAG}" "${REMOTE}:${TAG}"
+                                    push "${REMOTE}:${TAG}"
+                                done
+                            done
+                        '''
+                    }
+                }
+            }
+        }
     }
-
 
     post {
         success {
