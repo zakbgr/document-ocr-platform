@@ -277,6 +277,75 @@ pipeline {
 
 
 
+stage('Deploy to Kubernetes') {
+    steps {
+        echo 'Deploying application to Kubernetes...'
+
+        withCredentials([
+            file(
+                credentialsId: 'minikube-kubeconfig',
+                variable: 'KUBECONFIG'
+            )
+        ]) {
+            sh '''
+                set -e
+
+                echo "Checking Kubernetes connection..."
+                kubectl get nodes
+
+                echo "Applying Kubernetes namespace..."
+                kubectl apply -f kubernetes/namespace.yaml
+
+                echo "Applying Kubernetes configurations..."
+                kubectl apply -f kubernetes/configmap.yaml
+                kubectl apply -f kubernetes/postgres-init-configmap.yaml
+                kubectl apply -f kubernetes/storage.yaml
+
+                echo "Applying Kubernetes services..."
+                kubectl apply -f kubernetes/api-service.yaml
+                kubectl apply -f kubernetes/worker-service.yaml
+                kubectl apply -f kubernetes/postgres-service.yaml
+                kubectl apply -f kubernetes/redis-service.yaml
+                kubectl apply -f kubernetes/minio-service.yaml
+
+                echo "Applying Kubernetes deployments..."
+                kubectl apply -f kubernetes/postgres-deployment.yaml
+                kubectl apply -f kubernetes/redis-deployment.yaml
+                kubectl apply -f kubernetes/minio-deployment.yaml
+                kubectl apply -f kubernetes/api-deployment.yaml
+                kubectl apply -f kubernetes/worker-deployment.yaml
+
+                IMAGE_TAG=$(git rev-parse --short=7 HEAD)
+
+                echo "Updating application images to tag: ${IMAGE_TAG}"
+
+                kubectl set image deployment/api \
+                    api=zacktherealworld/document-ocr-api:${IMAGE_TAG} \
+                    -n document-ocr
+
+                kubectl set image deployment/worker \
+                    wait-for-dependencies=zacktherealworld/document-ocr-worker:${IMAGE_TAG} \
+                    worker=zacktherealworld/document-ocr-worker:${IMAGE_TAG} \
+                    -n document-ocr
+
+                echo "Waiting for API rollout..."
+                kubectl rollout status deployment/api \
+                    -n document-ocr --timeout=180s
+
+                echo "Waiting for Worker rollout..."
+                kubectl rollout status deployment/worker \
+                    -n document-ocr --timeout=180s
+
+                echo "Kubernetes deployment completed successfully!"
+                kubectl get pods -n document-ocr
+            '''
+        }
+    }
+}
+
+
+
+
 
 
 
