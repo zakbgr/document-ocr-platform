@@ -300,7 +300,7 @@ pipeline {
                             push() {
                                 for ATTEMPT in 1 2 3; do
                                     echo "Pushing $1 (attempt ${ATTEMPT}/3)"
-                                    if timeout 5m docker push "$1"; then
+                                    if timeout 15m docker push "$1"; then
                                         return 0
                                     fi
                                     echo "Push failed or timed out: $1"
