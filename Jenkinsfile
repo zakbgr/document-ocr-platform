@@ -65,12 +65,14 @@ pipeline {
 
                     mkdir -p reports
                     python -m pytest -v --junitxml=reports/junit.xml
+                    test -s reports/junit.xml
                 '''
             }
 
             post {
                 always {
-                    junit allowEmptyResults: false, testResults: 'reports/junit.xml'
+                    // Le plugin JUnit n'est pas installe sur ce serveur Jenkins : on archive le rapport XML nativement
+                    archiveArtifacts artifacts: 'reports/junit.xml', allowEmptyArchive: true
                 }
             }
         }
