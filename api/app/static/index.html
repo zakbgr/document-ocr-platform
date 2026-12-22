@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f6f2">
+  <title>Document OCR</title>
+
+  <!-- API resources: "documents", "health", "/text", "documents?limit=" -->
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="shell topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path d="M7 3h7l4 4v14H7zM14 3v5h5M10 12h5M10 16h5"/>
+        </svg>
+      </span>
+      <span>DocuScan</span>
+    </div>
+
+    <div class="actions">
+      <div class="connection" id="connection">
+        <span class="dot"></span>
+        <span id="connectionText">Connecting</span>
+      </div>
+      <button class="icon" id="theme" aria-label="Switch theme" type="button">
+        <span id="themeIcon" aria-hidden="true">☀</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="hero">
+      <div class="intro">
+        <div>
+          <div class="eyebrow">AI document reader</div>
+          <h1>Turn PDFs into usable text.</h1>
+          <p class="intro-copy">
+            Upload a document and let the OCR pipeline extract every word.
+            Clear, fast, and ready to copy or download.
+          </p>
+        </div>
+
+        <div class="stats">
+          <div class="stat">
+            <strong>PDF</strong>
+            <span>Format</span>
+          </div>
+          <div class="stat">
+            <strong>OCR</strong>
+            <span>Extraction</span>
+          </div>
+          <div class="stat">
+            <strong>TXT</strong>
+            <span>Export</span>
+          </div>
+        </div>
+      </div>
+
+      <form class="upload-card" id="uploadForm">
+        <label class="drop" id="drop" for="file">
+          <span class="drop-inner">
+            <span class="upload-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M12 16V4M7.5 8.5 12 4l4.5 4.5M5 20h14"/>
+              </svg>
+            </span>
+            <span class="drop-title">Drop your PDF here</span>
+            <span class="drop-sub">or click to browse from your device</span>
+            <span class="chip" id="chip"></span>
+          </span>
+          <input
+            type="file"
+            id="file"
+            accept="application/pdf,.pdf"
+            aria-label="PDF file"
+          >
+        </label>
+
+        <div class="footer">
+          <div class="status" id="status">Maximum upload 20 MB</div>
+          <button class="primary" id="uploadButton" type="submit">
+            <span>Extract text</span>
+            <span>→</span>
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <section class="workspace">
+      <aside class="panel">
+        <div class="panel-head">
+          <h2>Documents</h2>
+          <span class="count" id="count">0</span>
+        </div>
+        <div class="list" id="list">
+          <div class="empty">No documents uploaded yet</div>
+        </div>
+      </aside>
+
+      <section class="panel result">
+        <div class="panel-head">
+          <h2>Document details</h2>
+        </div>
+
+        <div class="empty-result" id="empty">
+          <div class="empty-inner">
+            <span class="empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                <path d="M7 3h7l4 4v14H7zM14 3v5h5M10 12h5M10 16h5"/>
+              </svg>
+            </span>
+            <strong>Nothing selected</strong>
+            Upload or select a document to view its status and extracted text.
+          </div>
+        </div>
+
+        <div class="view" id="view">
+          <div class="meta">
+            <div>
+              <span class="result-name" id="resultName"></span>
+              <span class="result-date" id="resultDate"></span>
+            </div>
+            <span class="badge" id="detailBadge"></span>
+          </div>
+
+          <ol class="progress" id="progress">
+            <li data-step="UPLOADED">
+              <span class="p-dot"></span>
+              <span>Uploaded</span>
+            </li>
+            <li data-step="QUEUED">
+              <span class="p-dot"></span>
+              <span>Queued</span>
+            </li>
+            <li data-step="PROCESSING">
+              <span class="p-dot"></span>
+              <span>Processing</span>
+            </li>
+            <li data-step="COMPLETED">
+              <span class="p-dot"></span>
+              <span>Complete</span>
+            </li>
+          </ol>
+
+          <div class="error-box" id="error" hidden></div>
+
+          <div class="processing" id="processing">
+            <span class="spinner"></span>
+            <span id="processingLabel">Preparing document…</span>
+          </div>
+
+          <div class="text-section" id="textSection">
+            <div class="text-head">
+              <span class="text-label">Extracted text</span>
+              <div class="text-actions">
+                <button class="small" id="copy" type="button">Copy</button>
+                <button class="small" id="download" type="button">Download</button>
+              </div>
+            </div>
+            <pre class="text-output" id="textOutput" tabindex="0"></pre>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

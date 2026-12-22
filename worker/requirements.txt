@@ -1,0 +1,10 @@
+rq
+redis
+sqlalchemy
+psycopg2-binary
+pydantic-settings
+minio
+pdf2image
+pytesseract
+pillow
+fakeredis
