@@ -18,7 +18,7 @@ Git rules: nobody works directly on `main` or `dev`; every member works on a fea
 
 ## Technologies
 
-Python 3.13 and FastAPI, SQLAlchemy, PostgreSQL, MinIO (S3 object storage), Redis with RQ (job queue), Tesseract OCR with pdf2image (from Day 4), pytest, Docker, Docker Compose, Jenkins, Kubernetes (Minikube or k3s).
+Python 3.13 and FastAPI, SQLAlchemy, PostgreSQL, MinIO (S3 object storage), Redis with RQ (job queue), Tesseract OCR with pdf2image, pytest, Docker, Docker Compose, Jenkins, Kubernetes (Minikube or k3s).
 
 ## Architecture
 
@@ -41,16 +41,18 @@ Redis only carries the document id. MinIO stores the file bytes. PostgreSQL stor
 
 ### Responsibilities
 
-Develop the Document API and the OCR worker, and the communication between them: upload and validation, file storage in MinIO, the job queue, the status lifecycle, and the background processing.
+Develop the Document API and the OCR worker, and the communication between them: upload and validation, file storage in MinIO, the job queue, the status lifecycle, the background OCR, the reliability features (retries and recovery), monitoring, and the web page.
 
 ### What is implemented
 
-| Day | Result |
+| Step | Result |
 |---|---|
-| Day 1 | FastAPI skeleton, `/health` with the application version, PostgreSQL connection and `Document` model, upload with validation, list and get endpoints, automated tests |
-| Day 2 | The uploaded PDF is stored in MinIO under `documents/{document_id}/original.pdf` and linked to its row through `object_key`; cleanup and error handling |
-| Day 3 | Redis queue (RQ), asynchronous worker service, atomic claim of a document, status changes `QUEUED`, `PROCESSING`, `COMPLETED` or `FAILED`. The OCR text is still a placeholder |
-| Day 4 (next) | Real OCR with Tesseract and the `GET /documents/{id}/text` endpoint |
+| Day 1 | FastAPI application, `/health` with the version, PostgreSQL connection and `Document` model, upload with validation, list and get endpoints, tests |
+| Day 2 | The uploaded PDF is stored in MinIO (`documents/{document_id}/original.pdf`) and linked to its row (`object_key`); cleanup on failure |
+| Day 3 | Redis queue (RQ), independent worker service, atomic claim of a document, status changes |
+| Day 4 | Real OCR: the worker downloads the PDF, renders the pages with Poppler (pdf2image) and reads them with Tesseract. `GET /documents/{id}/text` |
+| Day 5 | Automatic retries after temporary errors, recovery of documents left behind by a dead worker or a lost job, `/metrics` (pending tasks, processing time), JSON logs, contract tests |
+| Day 6 | Web page served by the API (`GET /`): upload, live status, extracted text, document list |
 
 ### Request flow
 
@@ -79,53 +81,63 @@ sequenceDiagram
 
 ### Status lifecycle
 
-The same five words are used by the API, the worker and the database.
+The same five words are used by the API, the worker and the database (`database/init.sql`).
 
 | Status | Meaning | Set by |
 |---|---|---|
-| `UPLOADED` | File stored in MinIO and row created. Stays `UPLOADED` if Redis is down | API |
+| `UPLOADED` | File stored in MinIO and row created | API |
 | `QUEUED` | The job is waiting in Redis | API |
 | `PROCESSING` | A worker is running OCR | Worker |
 | `COMPLETED` | The text is saved | Worker |
-| `FAILED` | Processing failed, `error_message` explains why | Worker |
+| `FAILED` | Processing failed, `error_message` explains why | Worker, or the recovery check |
 
-Allowed path: `UPLOADED` to `QUEUED` to `PROCESSING` to `COMPLETED` or `FAILED`. One exceptional step goes backwards (`QUEUED` to `UPLOADED`) when the job cannot be put in Redis.
+Normal path: `UPLOADED` to `QUEUED` to `PROCESSING` to `COMPLETED` or `FAILED`. Three exceptional steps exist:
+- `QUEUED` to `UPLOADED`: Redis was down at upload time (the API answers 503 and never leaves a document `QUEUED` without a job).
+- `PROCESSING` to `QUEUED`: a temporary error is retried, or a dead worker is recovered.
+- `UPLOADED` to `FAILED`: the document stayed `UPLOADED` for more than an hour (its job was never queued).
 
 ### API endpoints
 
 | Method | Path | Description | Responses |
 |---|---|---|---|
+| GET | `/` | The web page | 200 |
 | GET | `/health` | Liveness check, returns the application version | 200 |
+| GET | `/metrics` | Prometheus text: pending documents, documents per status, average and maximum OCR time, age of the oldest pending document | 200 |
 | POST | `/documents` | Upload a PDF (form field `file`), store it and queue it | 201, 400 empty file, 413 too large, 415 not a PDF, 503 storage or queue unavailable |
 | GET | `/documents` | List documents, newest first (`limit`, `offset`) | 200 |
 | GET | `/documents/{id}` | Status of one document | 200, 404 |
-| GET | `/documents/{id}/text` | Extracted text (planned for Day 4) | 200, 409 until `COMPLETED` |
+| GET | `/documents/{id}/text` | Extracted text | 200, 404, 409 while not `COMPLETED` (or `FAILED`, with the reason) |
 
 Swagger UI: `http://localhost:8000/docs`.
 
 ### Code layout
 
 ```text
-api/
-  app/
-    main.py                      application, routes, /health
-    config.py                    settings read from environment variables
-    db.py                        database engine and session
-    models.py                    Document table and status values
-    routes/documents.py          HTTP endpoints
-    schemas/document.py          JSON returned by the API
-    repositories/document_repository.py   database queries
-    services/document_service.py          upload validation, object key
-    services/storage_service.py           MinIO access
-    services/queue_service.py             Redis queue access
+api/app/
+  main.py                      application, routes, web page, /health
+  config.py  db.py  models.py  settings, database connection, Document table
+  logging_config.py            JSON logs
+  routes/documents.py          document endpoints
+  routes/metrics.py            /metrics
+  schemas/document.py          JSON returned by the API
+  repositories/document_repository.py   database queries
+  services/document_service.py          upload validation, object key
+  services/storage_service.py           MinIO access
+  services/queue_service.py             Redis queue access (job + retry policy)
+  services/metrics_service.py           monitoring numbers
+  static/                      the web page
 worker/
-  run_worker.py                  entry point, waits for jobs
+  run_worker.py                entry point: worker + background recovery check
   ocr_worker/
-    config.py  db.py  models.py  settings, connection and table mapping of the worker
-    tasks.py                     claim, process and finish a document
+    config.py  db.py  models.py  logging_config.py
+    tasks.py                   the job: claim, OCR, finish, retry
+    storage.py                 download the PDF from MinIO
+    ocr.py                     Poppler + Tesseract
+    recovery.py                repairs stale documents
 tests/
-  api/                           API tests (fake storage and fake queue)
-  worker/                        worker tests
+  api/  worker/                unit tests (fake storage, fake queue, fake Redis)
+  test_contract.py             the services use the same status words and task path
+  test_logging.py
 pytest.ini
 ```
 
@@ -136,29 +148,22 @@ Real values live in a local `.env` file that Git ignores. Only the `.env.example
 | Variable | Used by | Meaning |
 |---|---|---|
 | `DATABASE_URL` | API, worker | PostgreSQL connection string |
-| `MINIO_ENDPOINT` | API | MinIO host and port, for example `minio:9000` |
-| `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY` | API | MinIO credentials |
-| `MINIO_BUCKET` | API | Bucket name, `documents` |
-| `REDIS_HOST`, `REDIS_PORT` | API, worker | Redis location |
-| `QUEUE_NAME` | API, worker | Queue name, `ocr` |
-| `MAX_UPLOAD_MB` | API | Upload size limit, 20 by default |
-| `APP_VERSION` | API | Version shown by `/health` (set by Jenkins in the pipeline) |
-| `DB_AUTO_CREATE` | API | `true` only on a developer laptop; the tables come from `database/init.sql` otherwise |
-| `FAKE_OCR_SECONDS` | Worker | Day 3 only, delay of the placeholder OCR |
+| `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MINIO_BUCKET` | API, worker | MinIO location, credentials and bucket (`documents`) |
+| `REDIS_HOST`, `REDIS_PORT`, `QUEUE_NAME` | API, worker | Redis location and queue name (`ocr`) |
+| `MAX_UPLOAD_MB` | API | Upload size limit (20) |
+| `APP_VERSION` | API | Version shown by `/health` (set by Jenkins) |
+| `DB_AUTO_CREATE` | API | `true` only on a developer laptop; otherwise tables come from `database/init.sql` |
+| `JOB_TIMEOUT`, `JOB_RETRIES` | API, worker | Seconds allowed for one job (600), automatic retries (3) |
+| `LOG_LEVEL` | API, worker | Log level (`INFO`) |
+| `OCR_LANGUAGE`, `OCR_DPI`, `MAX_PAGES` | Worker | Tesseract language pack (`eng`), page resolution (200), page limit (20) |
+| `TESSERACT_CMD`, `POPPLER_PATH` | Worker | Windows only, when the tools are not in `PATH` |
+| `RETRY_BACKOFF_SECONDS`, `STALE_PROCESSING_SECONDS`, `REQUEUE_AFTER_SECONDS`, `ABANDONED_AFTER_SECONDS`, `RECOVERY_INTERVAL_SECONDS` | Worker | Retry pause (2 s, doubled each time), and the recovery check limits (900 s, 600 s, 3600 s, every 60 s) |
 
 ### Run locally for development
 
-1. Start the three supporting services (replace the values in angle brackets; the same values go in your local `.env` files):
-
-```powershell
-docker run -d --name ocr-postgres -e POSTGRES_USER=ocr -e POSTGRES_PASSWORD=<password> -e POSTGRES_DB=ocr -p 5433:5432 postgres:16-alpine
-docker run -d --name ocr-minio -p 9000:9000 -p 9001:9001 -e MINIO_ROOT_USER=<user> -e MINIO_ROOT_PASSWORD=<password> -v ocr-minio-data:/data docker.io/pgsty/silo:RELEASE.2026-09-16T00-00-00Z server /data --console-address ":9001"
-docker run -d --name ocr-redis -p 6379:6379 redis:7-alpine
-```
-
-The official `minio/minio` image was removed from Docker Hub, so the project uses `pgsty/silo`, a compatible community fork (same variables, ports and command). PostgreSQL is published on port 5433 to avoid a clash with a PostgreSQL installed on the laptop.
-
-2. Create the virtual environment and install the dependencies:
+1. Start PostgreSQL, MinIO and Redis with the root `docker-compose.yml` (see `database/README.md`).
+2. Install **Tesseract** and **Poppler** (needed by the worker outside Docker). On Windows, install Tesseract with the UB Mannheim installer and download a Windows build of Poppler; if they are not in `PATH`, set `TESSERACT_CMD` and `POPPLER_PATH` in `worker/.env`. In the Docker image they come from the packages `tesseract-ocr` and `poppler-utils`.
+3. Create the virtual environment and install the dependencies:
 
 ```powershell
 python -m venv api\.venv
@@ -166,9 +171,8 @@ api\.venv\Scripts\Activate.ps1
 pip install -r api/requirements.txt -r worker/requirements.txt
 ```
 
-3. Copy `api/.env.example` to `api/.env` and `worker/.env.example` to `worker/.env`, and fill in the values (use `127.0.0.1` for the hosts, port `5433` for PostgreSQL, and `DB_AUTO_CREATE=true` in `api/.env` only).
-
-4. Start the API (terminal 1) and the worker (terminal 2):
+4. Copy `api/.env.example` to `api/.env` and `worker/.env.example` to `worker/.env`, and fill in the values (`DB_AUTO_CREATE=true` in `api/.env` only).
+5. Start the API (terminal 1) and the worker (terminal 2):
 
 ```powershell
 cd api
@@ -180,48 +184,53 @@ cd worker
 python run_worker.py
 ```
 
-5. Open `http://localhost:8000/docs`, upload a PDF and watch the status change from `QUEUED` to `COMPLETED`.
+6. Open `http://localhost:8000/`, upload a PDF and read the text.
 
 ### Automated tests
 
 ```powershell
-pip install -r api/requirements.txt -r worker/requirements.txt
 pytest
 ```
 
-19 tests (13 API, 6 worker). They need no PostgreSQL, MinIO or Redis: the database is an in-memory SQLite database, and the storage and the queue are replaced by fakes. The Jenkins Test stage runs the same command.
+64 tests. They need no PostgreSQL, MinIO or Redis: the database is in memory (SQLite), and the storage, the queue and Redis are replaced by fakes. Two tests use the real Tesseract and Poppler and are skipped when they are not installed. The Jenkins Test stage runs the same command. `tests/test_contract.py` is also used for the failed-pipeline demonstration: changing one status word makes the pipeline fail and blocks the deployment.
 
 ### Design decisions
 
-- **Two independent services.** The API never imports the worker code: it sends the task path as text (`ocr_worker.tasks.process_document`). Each service has its own configuration, model and dependencies, so each can be built as its own image and scaled alone.
-- **Redis carries only the document id.** The PDF bytes stay in MinIO, the results in PostgreSQL.
-- **Status before queue.** The API sets `QUEUED` before putting the job in Redis, so a fast worker always finds the row in `QUEUED`. If Redis fails, the row goes back to `UPLOADED` and the API never reports `QUEUED` without a job.
-- **Atomic claim.** The worker moves a document from `QUEUED` to `PROCESSING` with one `UPDATE ... WHERE status = 'QUEUED'`. Only one worker can win, so two worker replicas never process the same document and a duplicate job is skipped (idempotency).
+- **Two independent services.** The API never imports the worker code: it sends the task path as text (`ocr_worker.tasks.process_document`). Each service has its own configuration, model and dependencies, so each is built as its own image and scaled alone.
+- **Redis carries only the document id.** The PDF bytes stay in MinIO and the results in PostgreSQL.
+- **Status before queue.** The API sets `QUEUED` before putting the job in Redis, so a fast worker always finds the row `QUEUED`. If Redis fails, the row goes back to `UPLOADED`.
+- **Atomic claim.** The worker moves a document from `QUEUED` to `PROCESSING` with one `UPDATE ... WHERE status = 'QUEUED'`. Only one worker can win, so replicas never process the same document and a duplicate job is skipped.
+- **Permanent and temporary errors.** A problem with the document itself (corrupt or too long PDF) fails at once. A temporary problem (MinIO or database) puts the document back in `QUEUED` and RQ retries the job with growing pauses; the document fails only when the retries are used up.
+- **Recovery.** A background check in each worker repairs documents that nobody will finish: stuck in `PROCESSING` (the worker died), stuck in `QUEUED` (the job was lost) or stuck in `UPLOADED` (never queued). Every change is a conditional `UPDATE`, so several workers can run it together.
 - **Configuration from the environment.** No credentials in the code; the same images run in Docker Compose and Kubernetes.
+- **Web page without a build step.** Plain HTML, CSS and JavaScript served by the API itself: no extra service, no Node.js in the images. All server data is written to the page as text, never as HTML.
 
 ### Failure handling
 
 | Situation | Behavior |
 |---|---|
 | Invalid upload (not a PDF, empty, too large) | 415, 400 or 413, nothing is stored |
-| MinIO unavailable | 503, no row is created |
+| MinIO unavailable at upload | 503, no row is created |
 | Database error after the upload | The stored file is deleted again |
-| Redis unavailable | 503, the file is kept, the row stays `UPLOADED` |
+| Redis unavailable at upload | 503, the file is kept, the row stays `UPLOADED` (then `FAILED` after an hour) |
 | Duplicate or unknown job | The worker skips it |
-| Error during processing | The row becomes `FAILED` with an `error_message` |
+| Corrupt or too long PDF | `FAILED` with a readable `error_message`, no retry |
+| MinIO or database problem while processing | Back to `QUEUED`, automatic retries, then `FAILED` |
+| Worker killed during OCR | Recovered after 15 minutes: back to `QUEUED` and a new job |
+| Lost job (Redis restart, API crash) | Sent again after 10 minutes |
 
-### Known limits and next steps
+### Monitoring
 
-- Day 4: real OCR (Tesseract, pdf2image) and the `/text` endpoint.
-- Day 5: retries, recovery of documents left in `PROCESSING` after a worker crash, re-queueing of documents left in `QUEUED`, and the `/metrics` endpoint.
-- Day 6 and 7: simple web page, integration with Docker Compose, service contract and sequence diagram in `docs/`.
+`GET /metrics` serves Prometheus-format numbers (`ocr_documents_pending`, `ocr_documents{status=...}`, `ocr_processing_seconds_avg`, `ocr_processing_seconds_max`, `ocr_oldest_pending_age_seconds`). Logs are JSON lines on standard output (`kubectl logs`, `docker compose logs`), with the `document_id` when relevant.
+
+### Known limits
+
+- No authentication: anyone who can reach the API can see all documents.
+- The web page refreshes by polling, so updates can take up to a few seconds.
+- OCR quality depends on the scan quality; only the languages installed for Tesseract are read (`OCR_LANGUAGE`).
 - On Windows the worker runs jobs inside its own process (development only); Linux containers use the normal forking RQ worker.
+- A retry pause blocks the worker for a few seconds.
 
-### My commits and Pull Requests
-
-_Add the links to the merged Pull Requests here._
-
----
 
 ## Database and storage (Hakim)
 
