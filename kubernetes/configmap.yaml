@@ -16,7 +16,7 @@ data:
   MAX_UPLOAD_MB: "20"
   APP_VERSION: "dev"
   DB_AUTO_CREATE: "false"
-  OCR_LANGUAGE: "eng"
+  OCR_LANGUAGE: "fra"
   OCR_DPI: "200"
   MAX_PAGES: "20"
   STALE_PROCESSING_SECONDS: "900"

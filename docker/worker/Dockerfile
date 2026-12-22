@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # Tesseract (OCR) et Poppler (PDF -> images, utilise par pdf2image)
 # tesseract-ocr installe deja la langue anglaise (eng)
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tesseract-ocr poppler-utils \
+        && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-fra poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
